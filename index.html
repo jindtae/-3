@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Bullet Pass – 예쁜 새가 화살을 피하라!</title>
+  <style>
+    :root{
+      --bg:#87ceeb;--panel:#eaeef4;--ink:#222;--muted:#6b7280;--accent:#508cff;
+      --good:#35b37e;--bad:#e55353;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:var(--bg);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Pretendard,Malgun Gothic,sans-serif}
+    .wrap{width:min(96vw, 920px);} 
+    .card{background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.08);padding:12px;position:relative}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+    h1{margin:0;font-size:20px}
+    .pills{display:flex;gap:8px;flex-wrap:wrap}
+    .pill{background:var(--panel);border-radius:999px;padding:6px 10px;font-size:14px;color:var(--muted)}
+    canvas{display:block;width:100%;height:auto;border:4px solid #333;border-radius:8px; background:linear-gradient(#87ceeb, #b0e0e6);}
+    footer{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:14px;margin-top:6px}
+    button{appearance:none;border:0;background:var(--accent);color:#fff;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer}
+    button.sec{background:var(--panel);color:var(--ink)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>🐦🏹 Bullet Pass – 예쁜 새가 화살을 피하라!</h1>
+        <div class="pills">
+          <span class="pill">Space / Tab: 무제한 점프</span>
+          <span class="pill">R: 재시작</span>
+          <span class="pill">P: 일시정지</span>
+        </div>
+      </header>
+      <canvas id="game" width="840" height="720"></canvas>
+      <footer>
+        <div><b>화살이나 테두리에 닿으면 게임 오버</b>. 😊 먹으면 점수 +10</div>
+        <div>
+          <button id="btnPause" class="sec">일시정지</button>
+          <button id="btnRestart">재시작</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  function fitDPR(){
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio||1));
+    const w = canvas.width, h = canvas.height;
+    canvas.width = w*dpr; canvas.height = h*dpr;
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  window.addEventListener('resize', fitDPR); fitDPR();
+
+  const WIDTH=840, HEIGHT=720;
+  const GRAVITY=520, JUMP_V=-360;
+  const BIRD_R=16, BIRD_X=110;
+  let VX_MIN=-210, VX_MAX=-280;
+
+  const Y_MIN=60, Y_MAX=HEIGHT-80;
+  const SPAWN_MIN=1.0, SPAWN_MAX=1.8;
+  const FEED_MIN=3.0, FEED_MAX=6.0; // 새먹이 스폰 간격(초)
+  const FEED_SPEED=-140;            // 새먹이 이동 속도
+  const HS_KEY='bullet_pass_hs';
+
+  const rand=(a,b)=>Math.random()*(b-a)+a;
+  const fmtTime = (t)=>{
+    const m = Math.floor(t/60);
+    const s = Math.floor(t%60).toString().padStart(2,'0');
+    return `${m}:${s}`;
+  };
+
+  class Bird{
+    constructor(){
+      this.x=BIRD_X;this.y=HEIGHT/2;this.vy=0;this.r=BIRD_R;
+      this.dead=false;
+    }
+    jump(){ if(!this.dead){ this.vy=JUMP_V; } }
+    kill(){ this.dead=true; }
+    update(dt){
+      this.vy+=GRAVITY*dt;
+      this.y+=this.vy*dt;
+    }
+    draw(){
+      const x=this.x,y=this.y;
+      ctx.fillStyle='rgba(0,0,0,.08)';
+      ctx.beginPath(); ctx.ellipse(x,HEIGHT-4,20,5,0,0,Math.PI*2); ctx.fill();
+      // 몸통
+      ctx.fillStyle='#ffcc00';
+      ctx.beginPath(); ctx.ellipse(x,y,20,14,0,0,Math.PI*2); ctx.fill();
+      // 날개
+      ctx.fillStyle='#ffd633';
+      ctx.beginPath(); ctx.ellipse(x-5,y,10,18,Math.PI/4,0,Math.PI*2); ctx.fill();
+      // 머리
+      ctx.fillStyle='#ffcc00';
+      ctx.beginPath(); ctx.arc(x+18,y-6,10,0,Math.PI*2); ctx.fill();
+      // 눈
+      ctx.fillStyle='white'; ctx.beginPath(); ctx.arc(x+21,y-8,4,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='black'; ctx.beginPath(); ctx.arc(x+21,y-8,2,0,Math.PI*2); ctx.fill();
+      // 부리
+      ctx.fillStyle='orange';
+      ctx.beginPath(); ctx.moveTo(x+28,y-6); ctx.lineTo(x+38,y-2); ctx.lineTo(x+28,y+2); ctx.closePath(); ctx.fill();
+    }
+  }
+
+  class Arrow{
+    constructor(x,y,vx){ this.x=x; this.y=y; this.vx=vx; this.len=42; this.thick=8; this.head=12; }
+    update(dt){ this.x+=this.vx*dt; }
+    off(){ return this.x+this.len<-60; }
+    draw(){
+      ctx.save();
+      ctx.translate(this.x,this.y);
+      ctx.fillStyle='#444'; ctx.fillRect(-this.len+this.head, -this.thick/2, this.len-this.head, this.thick);
+      ctx.beginPath();
+      ctx.moveTo(0,0); ctx.lineTo(-this.head, -this.thick); ctx.lineTo(-this.head, this.thick);
+      ctx.closePath(); ctx.fillStyle='#666'; ctx.fill();
+      ctx.restore();
+    }
+    check(p){
+      const dx=Math.abs(p.x-this.x);
+      const dy=Math.abs(p.y-this.y);
+      if(dx < this.len/2 + p.r && dy < this.thick/2 + p.r) return 'hit';
+      return null;
+    }
+  }
+
+  class Feed{ // 😊 이모티콘 먹이
+    constructor(x,y){ this.x=x; this.y=y; this.r=14; this.vx=FEED_SPEED; this.collected=false; }
+    update(dt){ this.x += this.vx*dt; }
+    off(){ return this.x < -60; }
+    draw(){
+      ctx.font = '24px ui-sans-serif';
+      ctx.textAlign='center';
+      ctx.textBaseline='middle';
+      ctx.fillText('😊', this.x, this.y);
+    }
+    check(p){
+      const dx=p.x-this.x, dy=p.y-this.y; const rr=(p.r+this.r)*(p.r+this.r);
+      return dx*dx+dy*dy <= rr;
+    }
+  }
+
+  let bird, arrows, feeds, score, gameOver, spawnT, nextSpawn, feedT, nextFeed, highScore, paused;
+  let gameTime=0;
+  let cloudOffset=0;
+  let waveOffset=0;
+  let timeElapsed=0; // 누적 시간
+  let difficultyStep=0; // 난이도 단계
+
+  function reset(){
+    bird=new Bird(); arrows=[]; feeds=[]; score=0; gameOver=false; spawnT=0; paused=false;
+    nextSpawn=rand(SPAWN_MIN,SPAWN_MAX);
+    feedT=0; nextFeed=rand(FEED_MIN,FEED_MAX);
+    highScore=Number(localStorage.getItem(HS_KEY)||0);
+    gameTime=0; VX_MIN=-210; VX_MAX=-280;
+    cloudOffset=0; waveOffset=0; timeElapsed=0; difficultyStep=0;
+  }
+  function spawnArrow(){
+    const x=WIDTH+40; const y=Math.round(rand(Y_MIN,Y_MAX)); const vx=rand(VX_MAX,VX_MIN);
+    arrows.push(new Arrow(x,y,vx));
+  }
+  function spawnFeed(){
+    const marginTop=80, marginBottom=90; // 파도 위 살짝 띄워 스폰
+    const y=Math.round(rand(marginTop, HEIGHT - marginBottom));
+    feeds.push(new Feed(WIDTH+30, y));
+  }
+
+  function onKey(e){
+    if(e.repeat) return;
+    if(e.code==='Space' || e.code==='Tab'){ if(!gameOver&&!paused) bird.jump(); e.preventDefault(); }
+    else if(e.key==='r'||e.key==='R'){ reset(); }
+    else if(e.key==='p'||e.key==='P'){ if(!gameOver) paused=!paused; }
+  }
+  window.addEventListener('keydown',onKey);
+  canvas.addEventListener('pointerdown',()=>{ if(!gameOver&&!paused) bird.jump(); });
+  document.getElementById('btnRestart').onclick=reset;
+  document.getElementById('btnPause').onclick=()=>{ if(!gameOver) paused=!paused; };
+
+  function drawHUD(){
+    ctx.fillStyle='#222'; ctx.font='20px ui-sans-serif'; ctx.textAlign='left'; ctx.fillText(`Score: ${score}`,16,10);
+    ctx.textAlign='center'; ctx.fillText(`⏱ ${fmtTime(gameTime)}`, WIDTH/2, 10);
+    ctx.textAlign='right'; ctx.fillText(`High Score: ${highScore}`, WIDTH-16,10);
+  }
+  function overlay(title,sub,color){
+    ctx.fillStyle=color; ctx.font='bold 44px ui-sans-serif'; ctx.textAlign='center'; ctx.fillText(title,WIDTH/2,HEIGHT/2-40);
+    ctx.fillStyle='#6b7280'; ctx.font='18px ui-sans-serif'; ctx.fillText(sub,WIDTH/2,HEIGHT/2+8);
+  }
+
+  function drawCloud(x,y){
+    ctx.fillStyle='white';
+    ctx.beginPath();
+    ctx.arc(x,y,20,0,Math.PI*2);
+    ctx.arc(x+25,y+10,25,0,Math.PI*2);
+    ctx.arc(x-25,y+10,25,0,Math.PI*2);
+    ctx.arc(x,y+20,25,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawWaves(){
+    ctx.fillStyle = '#1e90ff';
+    ctx.beginPath();
+    ctx.moveTo(0, HEIGHT-40);
+    for(let x=0;x<=WIDTH;x+=20){
+      ctx.quadraticCurveTo(x+10, HEIGHT-60 + Math.sin((x+waveOffset)/40)*20, x+20, HEIGHT-40);
+    }
+    ctx.lineTo(WIDTH, HEIGHT);
+    ctx.lineTo(0, HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  let last=performance.now();
+  function frame(now){
+    const dt=Math.min(0.033,(now-last)/1000); last=now;
+    if(!gameOver&&!paused){
+      bird.update(dt); gameTime+=dt;
+
+      // 난이도 증가: 10초마다 화살 속도 증가 & 추가 화살 생성
+      timeElapsed += dt;
+      if(timeElapsed >= 10){
+        difficultyStep++;
+        VX_MIN -= 15; // 속도 빨라짐
+        VX_MAX -= 35;
+        for(let i=0;i<difficultyStep;i++) spawnArrow();
+        timeElapsed = 0;
+      }
+
+      // 화살/먹이 스폰 타이밍
+      spawnT+=dt; if(spawnT>=nextSpawn){ spawnT=0; nextSpawn=rand(SPAWN_MIN,SPAWN_MAX); spawnArrow(); }
+      feedT+=dt; if(feedT>=nextFeed){ feedT=0; nextFeed=rand(FEED_MIN,FEED_MAX); spawnFeed(); }
+
+      // 오브젝트 업데이트 & 충돌
+      for(const a of arrows){ a.update(dt); if(a.check(bird)==='hit'){ bird.kill(); gameOver=true; } }
+      for(const f of feeds){
+        f.update(dt);
+        if(!f.collected && f.check(bird)){
+          f.collected=true; score+=10;
+        }
+      }
+      arrows=arrows.filter(a=>!a.off());
+      feeds=feeds.filter(f=>!f.off() && !f.collected);
+
+      // 벽 충돌
+      if(bird.x-bird.r<=0 || bird.x+bird.r>=WIDTH || bird.y-bird.r<=0 || bird.y+bird.r>=HEIGHT){
+        bird.kill(); gameOver=true;
+      }
+
+      cloudOffset -= 30*dt; if(cloudOffset < -WIDTH) cloudOffset=0;
+      waveOffset += 60*dt;
+    }
+    ctx.clearRect(0,0,WIDTH,HEIGHT);
+
+    // 배경
+    ctx.fillStyle = '#87ceeb';
+    ctx.fillRect(0,0,WIDTH,HEIGHT);
+    for(let i=0;i<3;i++){
+      drawCloud(200+cloudOffset+i*300,100);
+      drawCloud(500+cloudOffset+i*300,150);
+      drawCloud(650+cloudOffset+i*300,80);
+    }
+
+    // 오브젝트 렌더링
+    for(const a of arrows) a.draw();
+    for(const f of feeds) f.draw();
+    bird.draw();
+    drawWaves();
+
+    // HUD & 오버레이
+    drawHUD();
+    if(paused) overlay('PAUSED','P 키로 재개','#35b37e');
+    if(gameOver){
+      if(score>highScore){ highScore=score; localStorage.setItem(HS_KEY, String(highScore)); }
+      overlay('GAME OVER','R 키로 재시작','#e55353');
+    }
+    requestAnimationFrame(frame);
+  }
+
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
